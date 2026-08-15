@@ -91,6 +91,11 @@
   #define MODEL_C9            0xC9  // Heltec Lora32 v2, 868 MHz
 
   #define PRODUCT_H32_V3      0xC1
+  #define PRODUCT_HELTEC_WS_V2 0xCB
+  #define BOARD_HELTEC_WS_V2  0x45
+  #define MODEL_CC            0xCC // Heltec Wireless Stick v2/v2.1, 433 MHz
+  #define MODEL_CD            0xCD // Heltec Wireless Stick v2/v2.1, 868 MHz
+
   #define BOARD_HELTEC32_V3   0x3A
   #define MODEL_C5            0xC5 // Heltec Lora32 v3, 433 MHz
   #define MODEL_CA            0xCA // Heltec Lora32 v3, 868 MHz
@@ -347,6 +352,34 @@
         const int pin_led_rx = 25;
         const int pin_led_tx = 25;
       #endif
+
+    #elif BOARD_MODEL == BOARD_HELTEC_WS_V2
+      // Same ESP32 and SX1276 pinout as the WiFi LoRa 32 V2, but the panel is
+      // a 0.49" 64x32 OLED, and it is fed from the switched Vext rail rather
+      // than permanent 3V3.
+      #define HAS_DISPLAY true
+      #define DISPLAY_64X32 true
+      #define HAS_DISPLAY_VEXT true
+      #define HAS_BLUETOOTH true
+      // The WiFi stack is already linked for console mode, so the KISS-over-TCP
+      // transport costs little to carry here. Note that this is the only board
+      // pairing it with classic Bluetooth; every other HAS_WIFI board uses the
+      // much lighter BLE stack.
+      #define HAS_WIFI true
+      #define HAS_CONSOLE true
+      #define HAS_EEPROM true
+      #define HAS_INPUT true
+      #define HAS_SLEEP true
+      #define PIN_WAKEUP GPIO_NUM_0
+      #define WAKEUP_LEVEL 0
+
+      const int pin_btn_usr1 = 0;
+
+      const int pin_cs = 18;
+      const int pin_reset = 14;
+      const int pin_dio = 26;
+      const int pin_led_rx = 25;
+      const int pin_led_tx = 25;
 
     #elif BOARD_MODEL == BOARD_HELTEC32_V3
       #define IS_ESP32S3 true
@@ -903,6 +936,14 @@
 
   #ifndef DISPLAY_SCALE
     #define DISPLAY_SCALE 1
+  #endif
+
+  #ifndef DISPLAY_64X32
+    #define DISPLAY_64X32 false
+  #endif
+
+  #ifndef HAS_DISPLAY_VEXT
+    #define HAS_DISPLAY_VEXT false
   #endif
 
   #ifndef HAS_RF_SWITCH_RX_TX

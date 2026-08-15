@@ -252,7 +252,10 @@ void setup() {
 
     display_unblank();
     disp_ready = display_init();
-    update_display();
+    // display_init() can legitimately fail (no panel, or its supply rail never
+    // came up), and update_display() would then write through a framebuffer the
+    // driver never allocated.
+    if (disp_ready) update_display();
   #endif
 
   #if MCU_VARIANT == MCU_ESP32 || MCU_VARIANT == MCU_NRF52

@@ -40,8 +40,13 @@
 #endif
 
 #include "Fonts/Org_01.h"
-#define DISP_W 128
-#define DISP_H 64
+#if DISPLAY_64X32
+  #define DISP_W 64
+  #define DISP_H 32
+#else
+  #define DISP_W 128
+  #define DISP_H 64
+#endif
 
 #if BOARD_MODEL == BOARD_RNODE_NG_20 || BOARD_MODEL == BOARD_LORA32_V2_0
   #define DISP_RST -1
@@ -50,7 +55,7 @@
   #define DISP_RST 13
   #define DISP_ADDR 0x3C
   #define DISP_CUSTOM_ADDR true
-#elif BOARD_MODEL == BOARD_HELTEC32_V2 || BOARD_MODEL == BOARD_LORA32_V1_0
+#elif BOARD_MODEL == BOARD_HELTEC32_V2 || BOARD_MODEL == BOARD_HELTEC_WS_V2 || BOARD_MODEL == BOARD_LORA32_V1_0
   #define DISP_RST 16
   #define DISP_ADDR 0x3C
   #define SCL_OLED 15
@@ -267,6 +272,49 @@ uint8_t display_contrast = 0x00;
   }
 #endif
 
+#if HAS_DISPLAY && BOARD_MODEL != BOARD_TDECK && BOARD_MODEL != BOARD_HELTEC_T114 && BOARD_MODEL != BOARD_TBEAM_S_V1 && BOARD_MODEL != BOARD_TECHO
+  bool display_probe(uint8_t addr) {
+    #if HAS_DISPLAY_VEXT
+      // Adafruit_SSD1306::begin() only reports failure when it cannot allocate
+      // its buffer, and never checks that a panel actually answered, so a
+      // display on a switched rail that has not finished coming up would be
+      // reported ready and then simply stay dark. Ask the bus directly instead.
+      //
+      // The panel holds its I2C interface in reset until RST is released, so
+      // that sequence has to run before it will acknowledge anything. begin()
+      // does the same thing internally, but it happens too late to probe.
+      #if DISP_RST >= 0
+        pinMode(DISP_RST, OUTPUT);
+        digitalWrite(DISP_RST, HIGH); delay(1);
+        digitalWrite(DISP_RST, LOW);  delay(10);
+        digitalWrite(DISP_RST, HIGH); delay(10);
+      #endif
+
+      bool present = false;
+      for (uint8_t i = 0; i < 3 && !present; i++) {
+        Wire.beginTransmission(addr);
+        present = (Wire.endTransmission() == 0);
+        if (!present) delay(50);
+      }
+
+      if (!present) {
+        // Report what did answer, so a wrong address, wrong pins and an
+        // unpowered rail can be told apart without another build.
+        Serial.printf("No display at 0x%02X, responding I2C addresses:", addr);
+        uint8_t found = 0;
+        for (uint8_t a = 1; a < 127; a++) {
+          Wire.beginTransmission(a);
+          if (Wire.endTransmission() == 0) { Serial.printf(" 0x%02X", a); found++; }
+        }
+        if (found == 0) { Serial.print(" none"); }
+        Serial.print("\r\n");
+        return false;
+      }
+    #endif
+    return display.begin(SSD1306_SWITCHCAPVCC, addr);
+  }
+#endif
+
 bool display_init() {
   #if HAS_DISPLAY
     #if BOARD_MODEL == BOARD_RNODE_NG_20 || BOARD_MODEL == BOARD_LORA32_V2_0
@@ -276,7 +324,15 @@ bool display_init() {
       digitalWrite(pin_display_en, HIGH);
     #elif BOARD_MODEL == BOARD_T3S3
       Wire.begin(SDA_OLED, SCL_OLED);
-    #elif BOARD_MODEL == BOARD_HELTEC32_V2
+    #elif BOARD_MODEL == BOARD_HELTEC32_V2 || BOARD_MODEL == BOARD_HELTEC_WS_V2
+      #if HAS_DISPLAY_VEXT
+        // Vext is active low, and the panel needs its rail up and settled
+        // before it is reset and probed. The panel reset itself is driven by
+        // the display driver, which was handed DISP_RST at construction.
+        pinMode(Vext, OUTPUT);
+        digitalWrite(Vext, LOW);
+        delay(50);
+      #endif
       Wire.begin(SDA_OLED, SCL_OLED);
     #elif BOARD_MODEL == BOARD_HELTEC32_V3
       // enable vext / pin 36
@@ -332,6 +388,14 @@ bool display_init() {
     #endif
     if (display_rotation < 0 or display_rotation > 3) display_rotation = 0xFF;
 
+    #if DISPLAY_64X32
+      // A portrait rotation would present a 32x64 logical display, which none
+      // of the layouts render for, so only the two landscape orientations are
+      // honoured. 180 degrees stays available, since the stick can be seated
+      // either way up.
+      if (display_rotation == 1 || display_rotation == 3) display_rotation = 0;
+    #endif
+
     #if DISP_CUSTOM_ADDR == true
       #if HAS_EEPROM
         uint8_t display_address = EEPROM.read(eeprom_addr(ADDR_CONF_DADR));
@@ -379,7 +443,7 @@ bool display_init() {
     #elif BOARD_MODEL == BOARD_TBEAM_S_V1
     if (!display.begin(display_address, true)) {
     #else
-    if (!display.begin(SSD1306_SWITCHCAPVCC, display_address)) {
+    if (!display_probe(display_address)) {
     #endif
       return false;
     } else {
@@ -413,6 +477,9 @@ bool display_init() {
         #elif BOARD_MODEL == BOARD_TBEAM_S_V1
           disp_mode = DISP_MODE_PORTRAIT;
           display.setRotation(1);
+        #elif BOARD_MODEL == BOARD_HELTEC_WS_V2
+          disp_mode = DISP_MODE_LANDSCAPE;
+          display.setRotation(0);
         #elif BOARD_MODEL == BOARD_HELTEC32_V2
           disp_mode = DISP_MODE_PORTRAIT;
           display.setRotation(1);
@@ -787,6 +854,11 @@ void draw_stat_area() {
 }
 
 void update_stat_area() {
+#if DISPLAY_64X32
+  // The stat area is a 64x64 canvas, and cannot share a 64x32 panel with
+  // anything else. draw_wireless_stick_display() carries the same information
+  // as text instead.
+#else
   if (eeprom_ok && !firmware_update_mode && !console_active) {
 
     draw_stat_area();
@@ -807,6 +879,7 @@ void update_stat_area() {
       }
     }
   }
+#endif
 }
 
 #define START_PAGE 0
@@ -990,15 +1063,152 @@ void draw_disp_area() {
   }
 }
 
-void update_disp_area() {
-  draw_disp_area();
+#if DISPLAY_64X32
+// The 64x32 panel has no room for the bitmap layouts the other boards use, so
+// it gets a compact text readout instead. In the default GFX font a character
+// is 6px wide and a line 8px tall, which leaves exactly ten columns and four
+// rows to work with.
+#define WS_COLS 10
 
-  drawBitmap(p_ad_x, p_ad_y, disp_area.getBuffer(), disp_area.width(), disp_area.height(), SSD1306_WHITE, SSD1306_BLACK);
-  if (disp_mode == DISP_MODE_LANDSCAPE) {
-    if (device_init_done && !firmware_update_mode && !disp_ext_fb) {
-      drawLine(0, 0, 0, 63, SSD1306_WHITE);
-    }
+void ws_line(uint8_t row, const char* text) {
+  display.setCursor(0, row*8);
+  display.print(text);
+}
+
+void draw_wireless_stick_display() {
+  if (disp_ext_fb && bt_ssp_pin == 0) {
+    // The host framebuffer is 64x64, so only its top half is visible here.
+    display.drawBitmap(0, 0, fb, DISP_W, DISP_H, SSD1306_WHITE, SSD1306_BLACK);
+    return;
   }
+
+  display.setFont(NULL);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextWrap(false);
+
+  char line[WS_COLS+1];
+
+  if (firmware_update_mode) {
+    ws_line(0, "FIRMWARE");
+    ws_line(1, "UPDATE");
+    return;
+  }
+
+  if (!device_init_done) {
+    ws_line(0, "RNode");
+    ws_line(1, "Booting...");
+    return;
+  }
+
+  if (bt_ssp_pin != 0) {
+    ws_line(0, "BT PAIRING");
+    snprintf(line, sizeof(line), "%06d", bt_ssp_pin);
+    ws_line(1, line);
+    return;
+  }
+
+  if (console_active) {
+    ws_line(0, "RNode");
+    ws_line(1, "Console");
+    ws_line(2, "active");
+    return;
+  }
+
+  snprintf(line, sizeof(line), "RNode %d.%02d", MAJ_VERS, MIN_VERS);
+  ws_line(0, line);
+
+  if (!eeprom_ok) {
+    ws_line(1, "HW ERROR");
+    ws_line(2, "EEPROM");
+    ws_line(3, "invalid");
+    return;
+  }
+
+  if (radio_error) {
+    ws_line(1, "HW ERROR");
+    ws_line(2, "Radio");
+    ws_line(3, "failure");
+    return;
+  }
+
+  // Centre frequency and spreading factor, e.g. "868.1 SF8"
+  if (radio_online && lora_freq != 0) {
+    snprintf(line, sizeof(line), "%lu.%lu SF%d",
+             (unsigned long)(lora_freq/1000000UL),
+             (unsigned long)((lora_freq%1000000UL)/100000UL),
+             lora_sf);
+    ws_line(1, line);
+  } else {
+    ws_line(1, radio_locked ? "Radio lock" : "Radio off");
+  }
+
+  // Bandwidth and TX power, e.g. "125k 17dBm"
+  if (radio_online) {
+    snprintf(line, sizeof(line), "%luk %ddBm",
+             (unsigned long)(lora_bw/1000UL), lora_txp);
+    ws_line(2, line);
+  } else {
+    ws_line(2, "Standby");
+  }
+
+  // Which transport the byte stream is actually on. serial_write() selects by
+  // priority, so this mirrors that order rather than guessing.
+  const char* host = NULL;
+  if      (bt_state == BT_STATE_CONNECTED)       { host = "BT";  }
+  #if HAS_WIFI
+  else if (wifi_host_is_connected())             { host = "WFI"; }
+  #endif
+  else if (cable_state == CABLE_STATE_CONNECTED) { host = "USB"; }
+
+  #if HAS_WIFI
+    if (host == NULL && wr_state >= WR_STATE_ON && !radio_online) {
+      // Sitting idle with the TCP listener up, so the address to point an
+      // RNodeInterface at is the most useful thing this panel can show.
+      if      (wifi_mode == WR_WIFI_AP) { ws_line(1, "WiFi AP");  }
+      else if (wifi_is_connected())     { ws_line(1, "WiFi STA"); }
+      else                              { ws_line(1, "WiFi ..."); return; }
+
+      char ip[16];
+      snprintf(ip, sizeof(ip), "%u.%u.%u.%u",
+               wr_device_ip[0], wr_device_ip[1], wr_device_ip[2], wr_device_ip[3]);
+      // An address too long for one row wraps onto the next rather than being
+      // silently cut off.
+      strncpy(line, ip, WS_COLS); line[WS_COLS] = 0;
+      ws_line(2, line);
+      if (strlen(ip) > WS_COLS) { ws_line(3, ip+WS_COLS); }
+      return;
+    }
+  #endif
+  if (host == NULL) { host = "--"; }
+
+  if (display_tx) {
+    // The waterfall renderer normally consumes this flag, and it is not run
+    // on this panel, so it is consumed here instead.
+    display_tx = false;
+    snprintf(line, sizeof(line), "%s TX", host);
+  } else if (radio_online && current_rssi < 0 && current_rssi > -200) {
+    snprintf(line, sizeof(line), "%s R%d", host, current_rssi);
+  } else {
+    snprintf(line, sizeof(line), "%s %s", host, radio_online ? "RX" : "idle");
+  }
+  ws_line(3, line);
+}
+#endif
+
+void update_disp_area() {
+  #if DISPLAY_64X32
+    draw_wireless_stick_display();
+  #else
+    draw_disp_area();
+
+    drawBitmap(p_ad_x, p_ad_y, disp_area.getBuffer(), disp_area.width(), disp_area.height(), SSD1306_WHITE, SSD1306_BLACK);
+    if (disp_mode == DISP_MODE_LANDSCAPE) {
+      if (device_init_done && !firmware_update_mode && !disp_ext_fb) {
+        drawLine(0, 0, 0, 63, SSD1306_WHITE);
+      }
+    }
+  #endif
 }
 
 void display_recondition() {
